@@ -1323,3 +1323,32 @@ button.res-user:hover { color: var(--accent); border-color: var(--accent); }
 .build-path-dialog .build-account-form { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 6px 8px; max-width: 460px; }
 .build-account-form button { grid-column: 2; justify-self: start; }
 .build-account-form input { width: 100%; padding: 6px 10px; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
+
+/* Menus tab: embedded Factorio Menu Designer dock and toolbar (menus-view.js) */
+.main-col.with-menus-dock .content { flex: none; overflow: visible; padding-bottom: 10px; }
+.menus-dock { flex: 1; min-height: 0; min-width: 0; padding: 0 24px 16px; display: flex; flex-direction: column; }
+.menus-dock[hidden] { display: none; }
+@media (max-width: 900px) { .menus-dock { padding: 0 16px 12px; min-height: 520px; } }
+.menus-frame { flex: 1; width: 100%; min-height: 360px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.menus-panel { display: flex; flex-direction: column; gap: 8px; }
+.menus-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.menus-toolbar[hidden] { display: none; }
+.menus-toolbar-left, .menus-toolbar-right { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.menus-select { min-width: 220px; max-width: 360px; font-family: var(--mono); font-size: 12.5px; }
+.menus-single { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menus-pickers { display: inline-flex; flex-wrap: wrap; gap: 4px; padding-left: 4px; border-left: 1px solid var(--border); }
+.menus-pickers[hidden] { display: none; }
+.menus-picker-btn { font-size: 12px; padding: 3px 8px; }
+.menus-status { padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--text); }
+.menus-status[data-error="true"] { border-color: var(--error); color: var(--error); }
+.menus-status[hidden] { display: none; }
+.menus-empty { max-width: 560px; display: flex; flex-direction: column; gap: 8px; }
+.menus-empty[hidden] { display: none; }
+.menus-empty h3, .menus-empty p { margin: 0; }
+.menus-empty-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.menus-empty-actions[hidden] { display: none; }
+.menus-dialog { width: min(440px, calc(100vw - 32px)); padding: 18px 20px; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 12px 40px rgba(0, 0, 0, .35); }
+.menus-dialog::backdrop { background: rgba(0, 0, 0, .5); }
+.menus-dialog h2 { margin: 0 0 12px; }
+.menus-preset-opt { display: flex; align-items: center; gap: 8px; padding: 4px 0; cursor: pointer; }
+.menus-dlg-err { margin: 4px 0 0; color: var(--error); }

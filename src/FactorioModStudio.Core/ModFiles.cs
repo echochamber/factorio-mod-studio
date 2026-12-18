@@ -5,7 +5,7 @@ public static class ModFiles
 {
     private static readonly HashSet<string> ExcludedDirectories = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".git", ".github", ".vscode", ".vs", ".idea", "node_modules", ".fmstudio"
+        ".git", ".github", ".vscode", ".vs", ".idea", "node_modules", ".fmstudio", ".factorio-ui-kit", ".factorio-ui-kit-cache"
     };
 
     private static readonly HashSet<string> ExcludedFileNames = new(StringComparer.OrdinalIgnoreCase)

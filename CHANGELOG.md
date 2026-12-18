@@ -5,6 +5,11 @@ versions are the tags on GitHub, and the same `fmstudio` versions are on [NuGet]
 
 ## [Unreleased]
 
+### Added
+- Built-in **Menus** tab embedding Factorio Menu Designer for `.fui.lua`, `.fui.html` and `.fui.yaml` blueprints, with live preview, visual Style / Sprite / Font / Colour pickers, interactive Lua 5.4 (`wasmoon`) testing via sibling `.preview.lua` files, and one-click `control.lua` / `data.lua` export into the mod.
+- Zero-Node UI kit endpoint (`/api/mods/{id}/ui-kit/*`) serving pre-extracted `.factorio-ui-kit` assets or synthesizing Factorio fonts, styles and mip-cropped icons from the mod, resolved dependencies and the selected Factorio installation.
+- Shared playable Factorio 2.0 example mod (`examples/trade-offer-menu`) pairing `menus/trade-offer.fui.lua` with generated GUI styles, runtime builder, shortcut button and `ALT + O` hotkey.
+
 ## [0.4.0] - 2026-12-02
 
 The Lua editor now offers Factorio API completion and event help in `control.lua`. Problems can apply undoable fixes,

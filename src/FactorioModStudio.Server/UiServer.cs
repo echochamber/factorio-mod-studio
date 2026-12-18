@@ -87,11 +87,15 @@ public static class UiServer
         "lua-highlight.js", "locale-placeholders.js", "locale-view.js", "build-view.js", "i18n.js",
         "theme-init.js", "theme.js", "ui-state.js", "palette-logic.js", "palette.js", "editor-tabs.js", "lua-completion.js", "editor-quick-fix.js",
         "bottom-panel.js", "search-panel.js", "action-bar.js", "files-logic.js", "files-view.js", "problems-logic.js", "problems-view.js", "colour-logic.js", "colour-field.js", "prototypes-view.js", "resources-view.js",
-        "import-logic.js", "content-dialog.js", "update-logic.js", "update-view.js", "mod-menu.js", "game-data-view.js", "block-props.js", "blocks-view.js"
+        "import-logic.js", "content-dialog.js", "update-logic.js", "update-view.js", "mod-menu.js", "game-data-view.js", "block-props.js", "blocks-view.js",
+        "menus-logic.js", "menus-view.js", "menu-designer-embed.js"
     ];
 
     private const string ContentSecurityPolicy =
-        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+    private const string MenuDesignerCsp =
+        "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 
     private const long MaxTextFileBytes = 2 * 1024 * 1024;
     private const string TokenHeader = "X-FMS-Token";
@@ -108,6 +112,12 @@ public static class UiServer
         [".png"] = "image/png", [".jpg"] = "image/jpeg", [".jpeg"] = "image/jpeg", [".gif"] = "image/gif", [".bmp"] = "image/bmp",
         [".ogg"] = "audio/ogg", [".wav"] = "audio/wav", [".mp3"] = "audio/mpeg", [".flac"] = "audio/flac"
     };
+
+    internal static bool IsTextPath(string path) =>
+        TextExtensions.Contains(Path.GetExtension(path)) || MenuBlueprints.IsBlueprintPath(path);
+
+    internal static bool IsEditablePath(string path) =>
+        EditableExtensions.Contains(Path.GetExtension(path)) || MenuBlueprints.IsBlueprintPath(path);
 
     internal static bool IsPreviewImage(string path) =>
         BinaryTypes.TryGetValue(Path.GetExtension(path), out var contentType) && contentType.StartsWith("image/", StringComparison.Ordinal);
@@ -143,6 +153,7 @@ public static class UiServer
         MapApi(app, context, catalog, feed, watcher, jobs);
         BuildApi.Map(app, catalog, jobs);
         BlocksApi.Map(app, catalog, jobs, context);
+        MenuDesignerApi.Map(app, catalog, jobs, context);
         FilesApi.Map(app, catalog, context, options.FileManager);
         FactorioSettingsApi.Map(app, jobs, token);
         FactorioInstallApi.Map(app, new FactorioInstalls(options.FactorioDownloads ?? DefaultDownloads, () => jobs.InvalidateEnvironment(), options.PlayerDataFile, options.FactorioAccountFile));
@@ -251,6 +262,13 @@ public static class UiServer
         app.MapGet("/app.js", () => Results.Bytes(Load("app.js"), "text/javascript; charset=utf-8"));
         app.MapGet("/style.css", () => Results.Bytes(Load("style.css"), "text/css; charset=utf-8"));
         app.MapGet("/favicon.svg", () => Results.Bytes(Load("favicon.svg"), "image/svg+xml"));
+        app.MapGet("/menu-designer.html", (HttpContext http) =>
+        {
+            http.Response.Headers["Content-Security-Policy"] = MenuDesignerCsp;
+            return Results.Bytes(Load("menu-designer.html"), "text/html; charset=utf-8");
+        });
+        app.MapGet("/menu-designer-embed.css", () => Results.Bytes(Load("menu-designer-embed.css"), "text/css; charset=utf-8"));
+        app.MapGet("/menu-designer-glue.wasm", () => Results.Bytes(Load("menu-designer-glue.wasm"), "application/wasm"));
         foreach (var script in StaticScripts)
         {
             var name = script; // closure copy; the resource name comes from this allowlist, never from the request
@@ -347,7 +365,7 @@ public static class UiServer
             if (BinaryTypes.TryGetValue(ext, out var contentType))
                 return Results.File(full, contentType, enableRangeProcessing: true);
 
-            if (!TextExtensions.Contains(ext)) return Error(StatusCodes.Status415UnsupportedMediaType, "This file type cannot be previewed.");
+            if (!IsTextPath(full)) return Error(StatusCodes.Status415UnsupportedMediaType, "This file type cannot be previewed.");
             if (new FileInfo(full).Length > MaxTextFileBytes) return Error(StatusCodes.Status413PayloadTooLarge, "File is too large to preview.");
 
             http.Response.Headers.ETag = ETagOf(full);
@@ -365,8 +383,8 @@ public static class UiServer
             var root = Path.GetFullPath(entry.Path);
             var full = ResolveInside(root, path);
             if (full is null || !IsWritablePath(root, full)) return Error(StatusCodes.Status400BadRequest, "Invalid path.");
-            if (!EditableExtensions.Contains(Path.GetExtension(full)))
-                return Error(StatusCodes.Status415UnsupportedMediaType, "Only .lua, .cfg, .json, .txt and .md files can be edited.");
+            if (!IsEditablePath(full))
+                return Error(StatusCodes.Status415UnsupportedMediaType, "Only .lua, .cfg, .json, .txt, .md and .fui.* files can be edited.");
 
             byte[] body;
             try { body = await ReadLimited(http.Request.Body, MaxTextFileBytes, http.RequestAborted); }

@@ -169,9 +169,11 @@ public static class ModReferences
         return runtime;
     }
 
-    /// <summary>True for files that count as used without any reference (entry points, locale, migrations, scenarios, ...).</summary>
+    /// <summary>True for files that count as used without any reference (entry points, locale, migrations, scenarios, Menu Designer blueprints, ...).</summary>
     public static bool IsEntry(string relativePath) =>
-        EntryFiles.Contains(relativePath) || EntryFolders.Any(f => relativePath.StartsWith(f, StringComparison.OrdinalIgnoreCase));
+        EntryFiles.Contains(relativePath) ||
+        EntryFolders.Any(f => relativePath.StartsWith(f, StringComparison.OrdinalIgnoreCase)) ||
+        MenuBlueprints.IsMenuSourcePath(relativePath);
 
     /// <summary>Index of the string literal in <c>require("x")</c>, <c>require "x"</c> or <c>require('x')</c> at <paramref name="i"/>.</summary>
     private static int? RequireArgument(List<Token> tokens, int i)

@@ -57,7 +57,7 @@ public static class ModInspector
         foreach (var file in files.Where(f => f.Category == "script"))
         {
             if (file.Size > MaxLuaFileBytes) { skipped++; continue; }
-            if (references.RuntimeOnly.Contains(file.Path)) continue; // control.lua and what only it requires: no prototypes there
+            if (references.RuntimeOnly.Contains(file.Path) || MenuBlueprints.IsMenuSourcePath(file.Path)) continue; // control.lua, what only it requires, and Menu Designer blueprints: no prototypes there
 
             string source;
             try { source = File.ReadAllText(Path.Combine(root, file.Path.Replace('/', Path.DirectorySeparatorChar))); }
@@ -118,6 +118,7 @@ public static class ModInspector
 
     public static string Categorize(string relativePath)
     {
+        if (MenuBlueprints.IsMenuSourcePath(relativePath)) return "script";
         var ext = Path.GetExtension(relativePath);
         if (ext.Equals(".lua", StringComparison.OrdinalIgnoreCase)) return "script";
         if (ext.Equals(".cfg", StringComparison.OrdinalIgnoreCase) && relativePath.StartsWith("locale/", StringComparison.OrdinalIgnoreCase)) return "locale";
@@ -130,6 +131,11 @@ public static class ModInspector
 
     public static string? RoleOf(string relativePath)
     {
+        if (MenuBlueprints.IsBlueprintPath(relativePath))
+            return "Menu Designer blueprint";
+        if (MenuBlueprints.IsPreviewScriptPath(relativePath))
+            return "Menu Designer preview script";
+
         if (relativePath.StartsWith("migrations/", StringComparison.OrdinalIgnoreCase) &&
             relativePath.EndsWith(".lua", StringComparison.OrdinalIgnoreCase))
             return "Migration script";
