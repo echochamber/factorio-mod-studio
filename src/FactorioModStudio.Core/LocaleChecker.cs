@@ -408,7 +408,8 @@ internal static class LocaleChecker
     private static bool IsPrototypeFile(string file) =>
         !file.Equals("control.lua", StringComparison.OrdinalIgnoreCase)
         && !file.StartsWith("migrations/", StringComparison.OrdinalIgnoreCase)
-        && !Path.GetFileName(file).StartsWith("settings", StringComparison.OrdinalIgnoreCase);
+        && !Path.GetFileName(file).StartsWith("settings", StringComparison.OrdinalIgnoreCase)
+        && !MenuBlueprints.IsMenuSourcePath(file);
 
     private static void CheckPrototypeNames(ValidationResult result, LocaleLanguage def, List<ProtoSite> sites)
     {

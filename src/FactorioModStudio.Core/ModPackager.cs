@@ -40,7 +40,9 @@ public static class ModPackager
         var folder = $"{info.Name}_{version}";
         var archivePath = Path.GetFullPath(Path.Combine(outputDirectory, folder + ".zip"));
         var temp = Path.Combine(outputDirectory, $"{Guid.NewGuid():N}.tmp");
-        var files = ModFiles.Enumerate(modDirectory, outputDirectory);
+        var files = ModFiles.Enumerate(modDirectory, outputDirectory)
+            .Where(f => !MenuBlueprints.IsMenuSourcePath(f))
+            .ToList();
 
         var created = false;
         try

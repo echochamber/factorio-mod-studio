@@ -17,6 +17,8 @@ import { createGameDataView } from '/game-data-view.js';
 import { createBlocksView } from '/blocks-view.js';
 import { createPalette } from '/palette.js';
 import { createFilesView } from '/files-view.js';
+import { createMenusView } from '/menus-view.js';
+import { listBlueprintFiles } from '/menus-logic.js';
 import { createProblemsView } from '/problems-view.js';
 import { findMods, readInfo, zipIdentity, assess, MAX_IMPORT_FILES } from '/import-logic.js';
 import { createContentDialog, loadBlocks, blockTitle, blockDescription, supportsVersion, CATEGORIES } from '/content-dialog.js';
@@ -94,7 +96,8 @@ const state = {
   token: 0,
 };
 
-const TABS = ['overview', 'files', 'prototypes', 'blocks', 'resources', 'locale', 'problems', 'build'];
+const TABS = ['overview', 'files', 'menus', 'prototypes', 'blocks', 'resources', 'locale', 'problems', 'build'];
+let menusView = null;
 
 // The localisation editor keeps its own state and DOM; this page only hosts it and forwards live updates.
 const localeView = createLocaleView({ api, el, openFile });
@@ -121,6 +124,7 @@ function formatSize(bytes) {
 // What the main content area currently shows when it is a message (so a language switch can redraw it).
 let contentMessage = null;
 function showMessage(key, params) {
+  menusView?.deactivate();
   if (key === 'content.loading') {
     renderContent(el('div', { class: 'empty mod-loading', role: 'status' },
       el('div', { class: 'mod-loader-belt', 'aria-hidden': 'true' },
@@ -174,6 +178,7 @@ async function route() {
     localeView.reset();
     buildView.reset();
     filesView.reset();
+    menusView?.reset();
     focusPrototypes(state);
     state.protoAllRows.clear();
     resetResources(state);
@@ -379,7 +384,7 @@ function renderMod(keepScroll = false) {
       })));
 
   const tabCount = {
-    files: o.files.length, prototypes: o.prototypes.length, blocks: (o.blocks || []).length,
+    files: o.files.length, menus: listBlueprintFiles(o).length, prototypes: o.prototypes.length, blocks: (o.blocks || []).length,
     resources: counts.graphics + counts.sound, problems: o.issues?.length ?? '—',
   };
 
@@ -388,11 +393,12 @@ function renderMod(keepScroll = false) {
   const tabs = el('div', { class: 'tabs', role: 'tablist' }, shownTabs.map((key) =>
     el('button', {
       class: 'tab', type: 'button', role: 'tab', 'aria-selected': key === state.tab ? 'true' : 'false',
-      'data-testid': key === 'locale' ? 'locale-tab' : key === 'build' ? 'build-tab' : null,
+      'data-testid': key === 'locale' ? 'locale-tab' : key === 'build' ? 'build-tab' : key === 'menus' ? 'menus-tab' : null,
       onclick: () => go(state.currentId, key),
     }, t(`tabs.${key}`), tabCount[key] !== undefined && el('span', { class: 'count', text: tabCount[key] }))));
 
-  const panels = { overview: renderOverview, files: renderFiles, prototypes: renderPrototypes, blocks: renderBlocks, resources: renderResources, problems: renderProblems, locale: renderLocale, build: renderBuild };
+  if (state.tab !== 'menus') menusView?.deactivate();
+  const panels = { overview: renderOverview, files: renderFiles, menus: renderMenus, prototypes: renderPrototypes, blocks: renderBlocks, resources: renderResources, problems: renderProblems, locale: renderLocale, build: renderBuild };
   renderContent(header, tabs, panels[state.tab](o, counts));
   $('#content').scrollTop = keepScroll ? scroll : 0;
   if (restoreChecksFocus) $('.readiness-passed summary')?.focus({ preventScroll: true });
@@ -556,6 +562,10 @@ function renderFiles(o) {
   return filesView.render(o);
 }
 
+function renderMenus(o) {
+  return menusView.render(o);
+}
+
 function renderLocale() {
   localeView.show(state.currentId, !!currentMod()?.editable);
   return localeView.element;
@@ -599,12 +609,28 @@ function renderProblems(o) {
 
 // ---------------------------------------------------------------- file viewer / editor (tabs live in editor-tabs.js)
 
+const openMenuDesigner = (path) => {
+  if (!state.currentId) return;
+  menusView?.selectPath(path);
+  if (state.tab === 'menus') renderMod(true); else go(state.currentId, 'menus');
+};
+
 const editorTabs = createEditorTabs({
   api, el, fileUrl, installation: chosenInstallation,
   getModId: () => state.currentId,
   isEditable: () => !!currentMod()?.editable,
   onChange: () => onEditorTabsChanged(),
   onSaved: () => scheduleRefresh(),
+  onDesignMenu: (path) => openMenuDesigner(path),
+  onBufferSync: (snapshot) => menusView?.onBufferSync(snapshot),
+});
+
+menusView = createMenusView({
+  api, el, fileUrl, editorTabs, installation: chosenInstallation,
+  getModId: () => state.currentId,
+  isEditable: () => !!currentMod()?.editable,
+  openFile: (path, line) => openFile(path, line),
+  refresh: () => refreshOverview(),
 });
 
 const closeViewer = (force = false) => editorTabs.closeViewer(force);
@@ -961,6 +987,7 @@ async function refreshMods() {
     suspendTabMemory = false;
     localeView.reset();
     buildView.reset();
+    menusView?.reset();
     searchPanel.setMod(null);
     bottom.setMod();
     state.currentId = null;
@@ -1696,6 +1723,7 @@ function rerender() {
 
   localeView.retranslate();
   buildView.retranslate();
+  menusView?.retranslate();
   editorTabs.retranslate();
   actionBar.retranslate();
   contentDialog.retranslate();
@@ -1724,6 +1752,7 @@ async function init() {
   await initI18n();
   localeView.retranslate(); // the view was built before the dictionaries were loaded
   buildView.retranslate();
+  menusView?.retranslate();
   editorTabs.retranslate();
   actionBar.retranslate();
   bottom.retranslate();

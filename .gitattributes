@@ -1,6 +1,7 @@
 * text=auto
 *.png binary
 *.zip binary
+*.wasm binary
 
 # Shell scripts must keep LF line endings even on Windows checkouts
 *.sh text eol=lf

@@ -169,7 +169,7 @@ internal static class ModSearch
 
                 var relative = prefix.Length == 0 ? name : prefix + "/" + name;
                 if ((attributes & FileAttributes.Directory) != 0) pending.Push((child, relative));
-                else if (UiServer.TextExtensions.Contains(Path.GetExtension(name))) result.Add(relative);
+                else if (UiServer.IsTextPath(name)) result.Add(relative);
             }
         }
 

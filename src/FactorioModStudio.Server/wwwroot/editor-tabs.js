@@ -9,6 +9,7 @@ import { tokenize } from '/lua-highlight.js';
 import { t } from '/i18n.js';
 import { completionAt, completionNames, eventAt, onEventArgument } from '/lua-completion.js';
 import { quickFixEdit } from '/editor-quick-fix.js';
+import { applyTextEditSpan, isBlueprintPath, isMenuSourcePath } from '/menus-logic.js';
 
 export const EDITABLE_EXT = ['lua', 'cfg', 'json', 'txt', 'md'];
 const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'gif', 'bmp'];
@@ -62,7 +63,10 @@ function offsetOf(text, line, column = 1) {
  * @param {{ api: Function, el: Function, getModId: () => string|null, isEditable: () => boolean,
  *           fileUrl: (path: string) => string, onChange?: () => void, onSaved?: () => void }} host
  */
-export function createEditorTabs({ api, el, getModId, isEditable, fileUrl, installation = () => null, onChange = () => {}, onSaved = () => {} }) {
+export function createEditorTabs({
+  api, el, getModId, isEditable, fileUrl, installation = () => null,
+  onChange = () => {}, onSaved = () => {}, onDesignMenu = null, onBufferSync = () => {},
+}) {
   const viewer = $('#viewer');
   const body = $('#viewer-body');
   const strip = $('#editor-tabs');
@@ -70,6 +74,7 @@ export function createEditorTabs({ api, el, getModId, isEditable, fileUrl, insta
   const statusEl = $('#viewer-status');
   const bannerEl = $('#viewer-banner');
   const problemsBtn = $('#viewer-problems');
+  const designMenuBtn = $('#viewer-design-menu');
   const saveBtn = $('#viewer-save');
   const revertBtn = $('#viewer-revert');
   const closeBtn = $('#viewer-close');
@@ -147,10 +152,27 @@ export function createEditorTabs({ api, el, getModId, isEditable, fileUrl, insta
     for (const button of bannerEl.querySelectorAll('button')) button.disabled = !!active?.saving;
   }
 
+  function snapshotOf(tab) {
+    if (!tab || tab.closed || !tab.area) return null;
+    return {
+      modId: tab.modId,
+      path: tab.path,
+      text: tab.area.value,
+      original: tab.original,
+      caret: tab.area.selectionStart ?? 0,
+      dirty: isDirty(tab),
+    };
+  }
+
   function renderHeader() {
     const text = active?.kind === 'text';
     saveBtn.hidden = !text;
     revertBtn.hidden = !text;
+    if (designMenuBtn) {
+      const canDesign = Boolean(onDesignMenu && active && isMenuSourcePath(active.path));
+      designMenuBtn.hidden = !canDesign;
+      if (canDesign) designMenuBtn.textContent = t('menus.designBtn');
+    }
     titleEl.textContent = titleEl.title = active?.path || '';
     renderPosition();
     renderProblemsButton();
@@ -255,6 +277,7 @@ export function createEditorTabs({ api, el, getModId, isEditable, fileUrl, insta
     tab.tabEl.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     if (focusEditor && tab.area) tab.area.focus();
     onChange();
+    onBufferSync(snapshotOf(tab));
   }
 
   function showViewer() {
@@ -433,8 +456,19 @@ export function createEditorTabs({ api, el, getModId, isEditable, fileUrl, insta
         method: 'POST', headers: { 'Content-Type': 'text/plain; charset=utf-8' }, body: area.value, signal: controller.signal,
       });
       if (seqNo !== tab.lintSeq || tab.area !== area || tab.closed) return; // stale answer
-      setDiagnostics(tab, Array.isArray(result?.diagnostics) ? result.diagnostics : []);
+      setLintDiagnostics(tab, Array.isArray(result?.diagnostics) ? result.diagnostics : []);
     } catch { /* linting is a convenience: network errors, aborts and 403/413 stay silent */ }
+  }
+
+  function refreshMergedDiagnostics(tab) {
+    const lintList = Array.isArray(tab.lintDiags) ? tab.lintDiags : [];
+    const extList = Array.isArray(tab.externalDiags) ? tab.externalDiags : [];
+    setDiagnostics(tab, [...lintList, ...extList]);
+  }
+
+  function setLintDiagnostics(tab, diags) {
+    tab.lintDiags = diags;
+    refreshMergedDiagnostics(tab);
   }
 
   function setDiagnostics(tab, diags) {
@@ -483,6 +517,7 @@ export function createEditorTabs({ api, el, getModId, isEditable, fileUrl, insta
     scheduleHighlight(tab);
     scheduleLint(tab);
     updateEditorState(tab);
+    if (tab === active) onBufferSync(snapshotOf(tab));
   }
 
   let charWidth = 0;
@@ -514,6 +549,7 @@ export function createEditorTabs({ api, el, getModId, isEditable, fileUrl, insta
     tab.hl.scrollTop = area.scrollTop;
     tab.hl.scrollLeft = area.scrollLeft;
     updateEditorState(tab);
+    if (tab === active) onBufferSync(snapshotOf(tab));
   }
 
   function jump(tab, line, column, length) {
@@ -799,14 +835,17 @@ export function createEditorTabs({ api, el, getModId, isEditable, fileUrl, insta
 
       const unsupported = response.headers.get('X-FMS-Read-Only') === 'encoding';
       setBanner(tab, unsupported ? 'editor.encoding' : null);
-      if (!unsupported && isEditable() && EDITABLE_EXT.includes(extension)) {
+      if (!unsupported && isEditable() && (EDITABLE_EXT.includes(extension) || isBlueprintPath(path))) {
         if (!etag) throw new Error('Missing ETag');
         tab.kind = 'text';
         Object.assign(tab, { etag, conflict: false });
         tab.pane.replaceChildren(buildEditor(tab, text));
         tab.original = tab.area.value;
         updateEditorState(tab);
-        if (tab === active) renderHeader();
+        if (tab === active) {
+          renderHeader();
+          onBufferSync(snapshotOf(tab));
+        }
         const jumpTo = tab.pending || (line ? { line, column, length } : null);
         tab.pending = null;
         if (jumpTo) requestAnimationFrame(() => { syncGutter(tab); if (tab === active) placeCaret(tab, jumpTo.line, jumpTo.column, jumpTo.length); });
@@ -1048,6 +1087,9 @@ export function createEditorTabs({ api, el, getModId, isEditable, fileUrl, insta
   backBtn.addEventListener('click', () => park());
   saveBtn.addEventListener('click', () => save());
   revertBtn.addEventListener('click', revert);
+  designMenuBtn?.addEventListener('click', () => {
+    if (active && onDesignMenu) onDesignMenu(active.path);
+  });
   problemsBtn.addEventListener('click', () => {
     const tab = active;
     if (!tab?.diags.length) return;
@@ -1082,6 +1124,7 @@ export function createEditorTabs({ api, el, getModId, isEditable, fileUrl, insta
     if (active?.area && document.activeElement === active.area) {
       if (active.diags.length) updateEditorState(active);
       else renderPosition();
+      if (isMenuSourcePath(active.path)) onBufferSync(snapshotOf(active));
     }
   });
 
@@ -1104,9 +1147,36 @@ export function createEditorTabs({ api, el, getModId, isEditable, fileUrl, insta
     return true;
   }
 
+  function applySpanEdit(modId, path, edit) {
+    const tab = tabs.find((x) => x.modId === modId && x.path === path);
+    if (!tab?.area || tab.closed || tab.saving || tab.conflict) return false;
+    activate(tab);
+    const { area } = tab;
+    const computed = applyTextEditSpan(area.value, edit);
+    area.focus();
+    area.setSelectionRange(computed.from, computed.to);
+    if (!document.execCommand?.('insertText', false, computed.insert)) {
+      area.value = computed.text;
+      afterTextChange(tab);
+    }
+    area.setSelectionRange(computed.caret, computed.caret);
+    onBufferSync(snapshotOf(tab));
+    return true;
+  }
+
+  function setExternalDiagnostics(modId, path, diags) {
+    const tab = tabs.find((x) => x.modId === modId && x.path === path);
+    if (!tab || tab.closed || !tab.area) return;
+    tab.externalDiags = Array.isArray(diags) ? diags : [];
+    refreshMergedDiagnostics(tab);
+  }
+
   return {
     openFile,
     applyQuickFix,
+    applySpanEdit,
+    setExternalDiagnostics,
+    getTabSnapshot: (path) => snapshotOf(tabs.find((x) => x.modId === getModId() && x.path === path)),
     closeViewer,
     closeActive: () => closeTab(active),
     closeTab: (path) => closeTab(tabs.find((tab) => tab.path === path)),
@@ -1180,7 +1250,7 @@ export function createEditorTabs({ api, el, getModId, isEditable, fileUrl, insta
     /** The interface language changed: translated texts are redrawn in place; editors are never recreated. */
     retranslate() {
       updateAllTabEls();
-      renderPosition();
+      renderHeader();
       renderStatus();
       renderBanner();
       renderProblemsButton();
