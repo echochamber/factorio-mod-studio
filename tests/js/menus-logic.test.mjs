@@ -8,6 +8,7 @@ const {
   blueprintFormat,
   blueprintStem,
   buildMinimalMenuLua,
+  buildMinimalPreviewLua,
   findBlueprintForPreviewScript,
   generatedModPathFor,
   isBlueprintPath,
@@ -82,5 +83,6 @@ test('filters sorted blueprint files and applies TextEditSpan cleanly', () => {
   assert.equal(edited.caret, 23);
 
   assert.match(buildMinimalMenuLua('cargo-bay'), /cargo_bay_window/);
+  assert.match(buildMinimalPreviewLua('cargo-bay'), /cargo_bay_confirm/);
   assert.match(TRADE_OFFER_EXAMPLE_LUA, /market_window/);
 });

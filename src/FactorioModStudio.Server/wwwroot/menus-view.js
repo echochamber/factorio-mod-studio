@@ -8,6 +8,7 @@ import {
   TRADE_OFFER_PREVIEW_LUA,
   blueprintFormat,
   buildMinimalMenuLua,
+  buildMinimalPreviewLua,
   findBlueprintForPreviewScript,
   generatedModPathFor,
   isBlueprintPath,
@@ -47,6 +48,7 @@ export function createMenusView({ api, el, getModId, isEditable, fileUrl, openFi
     previewSeq: 0,
     kitLabel: '',
     kitMode: 'wireframe',
+    lastInstallation: null,
     toastTimer: 0,
     lastDiagnosticsByKey: new Map(), // `${modId}:${path}` -> array of diagnostics
   };
@@ -481,8 +483,7 @@ export function createMenusView({ api, el, getModId, isEditable, fileUrl, openFi
     const alreadyActiveInEditor = editorTabs.activePath() === activeMenu;
     openEditorBtn.hidden = alreadyActiveInEditor;
 
-    const openInTabs = Boolean(activeMenu && editorTabs.getTabSnapshot(activeMenu));
-    pickerGroup.hidden = !editable || !openInTabs;
+    pickerGroup.hidden = !editable || !activeMenu;
     pickerGroup.setAttribute('aria-label', t('menus.pickersAria'));
     for (const p of pickerButtons) p.btn.textContent = t(p.key);
 
@@ -552,11 +553,13 @@ export function createMenusView({ api, el, getModId, isEditable, fileUrl, openFi
       if (!previewPath) return;
       const exists = (s.overview?.files ?? []).some((f) => f.path === previewPath);
       if (!exists && isEditable()) {
+        const stem = menuPath.split('/').pop()?.replace(/\.fui\.(lua|html|yaml|yml)$/i, '') || 'menu';
+        const starter = stem.startsWith('trade-offer') ? TRADE_OFFER_PREVIEW_LUA : buildMinimalPreviewLua(stem);
         try {
           await api(`/api/mods/${encodeURIComponent(modId)}/file?path=${encodeURIComponent(previewPath)}`, {
             method: 'PUT',
             headers: { 'Content-Type': 'text/plain; charset=utf-8', 'If-None-Match': '*' },
-            body: TRADE_OFFER_PREVIEW_LUA,
+            body: starter,
           });
           await refresh();
         } catch { /* ignore if already created */ }
@@ -590,13 +593,15 @@ export function createMenusView({ api, el, getModId, isEditable, fileUrl, openFi
     /** Called by app.js when rendering the Menus tab. */
     render(overview) {
       const prevMod = s.modId;
+      const prevInstallation = s.lastInstallation;
       s.modId = getModId();
+      s.lastInstallation = s.modId ? installation(s.modId) : null;
       s.overview = overview;
       s.activeTab = true;
       renderToolbar();
       if (s.frameReady) {
         syncHostConfig();
-        if (prevMod !== s.modId) void syncKitForCurrentMod();
+        if (prevMod !== s.modId || prevInstallation !== s.lastInstallation) void syncKitForCurrentMod();
         void syncSelectedDocument();
       }
       return panel;

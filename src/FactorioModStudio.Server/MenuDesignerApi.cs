@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
@@ -167,6 +168,7 @@ internal static class MenuDesignerApi
         """;
 
     private static readonly ConcurrentDictionary<string, (long Ticks, long Size, byte[] Png)> IconCache = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string, (long Ticks, long Size, string Css)> ChromeCssCache = new(StringComparer.Ordinal);
 
     private sealed record ResolvedModSource(string SourceKey, string ModName, string RootPath, CatalogEntry? Entry);
 
@@ -178,19 +180,36 @@ internal static class MenuDesignerApi
         string? GameVersion,
         IReadOnlyList<ResolvedModSource> Sources);
 
+    private sealed record CachedKitContext(DateTime UtcExpiry, KitContext Context);
+
     private static IResult Error(int status, string message) => Results.Json(new { error = message }, statusCode: status);
 
     private static string IconClass(string spritePath) => "fui-icon-" + IconClassInvalid.Replace(spritePath, "-");
 
     public static void Map(WebApplication app, ModCatalog catalog, BuildJobs jobs, ProjectContext project)
     {
-        app.MapGet("/api/mods/{id}/ui-kit/status", (string id, string? installation) =>
+        var contextCache = new ConcurrentDictionary<string, CachedKitContext>(StringComparer.Ordinal);
+
+        KitContext GetContext(CatalogEntry entry, string? manualInstallation, bool bypassCache = false)
+        {
+            var key = $"{entry.Id}\0{manualInstallation ?? ""}";
+            var now = DateTime.UtcNow;
+            if (!bypassCache && contextCache.TryGetValue(key, out var cached) && cached.UtcExpiry > now)
+                return cached.Context;
+
+            var built = BuildContext(catalog, jobs, project, entry, manualInstallation);
+            if (contextCache.Count >= 32) contextCache.Clear();
+            contextCache[key] = new CachedKitContext(now.AddSeconds(5), built);
+            return built;
+        }
+
+        IResult HandleStatus(string id, string? installation)
         {
             var entry = catalog.Find(id);
             if (entry is null) return Error(StatusCodes.Status404NotFound, "Unknown mod.");
 
             KitContext kit;
-            try { kit = BuildContext(catalog, jobs, project, entry, installation); }
+            try { kit = GetContext(entry, installation, bypassCache: true); }
             catch (FmsException ex) { return Error(StatusCodes.Status422UnprocessableEntity, ex.Message); }
 
             var manifest = BuildManifest(catalog, kit);
@@ -206,6 +225,12 @@ internal static class MenuDesignerApi
                         ? $"{entry.Name} assets"
                         : "Wireframe";
 
+            var baseUri = !hasAssets
+                ? null
+                : string.IsNullOrWhiteSpace(installation)
+                    ? $"/api/mods/{Uri.EscapeDataString(id)}/ui-kit"
+                    : $"/api/mods/{Uri.EscapeDataString(id)}/ui-kit/inst/{Uri.EscapeDataString(installation)}";
+
             return Results.Ok(new
             {
                 available = hasAssets,
@@ -213,45 +238,45 @@ internal static class MenuDesignerApi
                 label,
                 gameVersion = kit.GameVersion,
                 iconCount,
-                baseUri = hasAssets ? $"/api/mods/{Uri.EscapeDataString(id)}/ui-kit" : null
+                baseUri
             });
-        });
+        }
 
-        app.MapGet("/api/mods/{id}/ui-kit/pack.json", (HttpContext http, string id, string? installation) =>
+        IResult HandlePack(HttpContext http, string id, string? installation)
         {
             var entry = catalog.Find(id);
             if (entry is null) return Error(StatusCodes.Status404NotFound, "Unknown mod.");
 
             KitContext kit;
-            try { kit = BuildContext(catalog, jobs, project, entry, installation); }
+            try { kit = GetContext(entry, installation); }
             catch (FmsException ex) { return Error(StatusCodes.Status422UnprocessableEntity, ex.Message); }
 
             var manifest = BuildManifest(catalog, kit);
             http.Response.Headers.CacheControl = "no-store";
             return Results.Text(manifest.ToJsonString(), "application/json; charset=utf-8");
-        });
+        }
 
-        app.MapGet("/api/mods/{id}/ui-kit/kit.css", (HttpContext http, string id, string? installation) =>
+        IResult HandleCss(HttpContext http, string id, string? installation)
         {
             var entry = catalog.Find(id);
             if (entry is null) return Error(StatusCodes.Status404NotFound, "Unknown mod.");
 
             KitContext kit;
-            try { kit = BuildContext(catalog, jobs, project, entry, installation); }
+            try { kit = GetContext(entry, installation); }
             catch (FmsException ex) { return Error(StatusCodes.Status422UnprocessableEntity, ex.Message); }
 
             http.Response.Headers.CacheControl = "no-store";
             return Results.Text(BuildKitCss(catalog, kit), "text/css; charset=utf-8");
-        });
+        }
 
-        app.MapGet("/api/mods/{id}/ui-kit/icons/{sourceKey}/{*assetPath}", (string id, string sourceKey, string? assetPath, string? installation) =>
+        IResult HandleIcon(HttpContext http, string id, string sourceKey, string? assetPath, string? installation)
         {
             if (string.IsNullOrWhiteSpace(assetPath)) return Error(StatusCodes.Status400BadRequest, "Invalid icon path.");
             var entry = catalog.Find(id);
             if (entry is null) return Error(StatusCodes.Status404NotFound, "Unknown mod.");
 
             KitContext kit;
-            try { kit = BuildContext(catalog, jobs, project, entry, installation); }
+            try { kit = GetContext(entry, installation); }
             catch (FmsException ex) { return Error(StatusCodes.Status422UnprocessableEntity, ex.Message); }
 
             if (string.Equals(sourceKey, "kit", StringComparison.Ordinal))
@@ -259,6 +284,7 @@ internal static class MenuDesignerApi
                 if (kit.ExtractedKitDir is null) return Error(StatusCodes.Status404NotFound, "No extracted UI kit.");
                 var kitFile = SafePngFile(kit.ExtractedKitDir, assetPath);
                 if (kitFile is null) return Error(StatusCodes.Status404NotFound, "Icon not found.");
+                http.Response.Headers.CacheControl = "private, max-age=300";
                 return Results.File(kitFile, "image/png");
             }
 
@@ -269,8 +295,19 @@ internal static class MenuDesignerApi
             if (full is null) return Error(StatusCodes.Status404NotFound, "Icon not found.");
 
             var png = LoadSquareIconPng(full);
-            return png is null ? Error(StatusCodes.Status415UnsupportedMediaType, "Invalid PNG icon.") : Results.Bytes(png, "image/png");
-        });
+            if (png is null) return Error(StatusCodes.Status415UnsupportedMediaType, "Invalid PNG icon.");
+            http.Response.Headers.CacheControl = "private, max-age=300";
+            return Results.Bytes(png, "image/png");
+        }
+
+        app.MapGet("/api/mods/{id}/ui-kit/status", (string id, string? installation) => HandleStatus(id, installation));
+        app.MapGet("/api/mods/{id}/ui-kit/pack.json", (HttpContext http, string id, string? installation) => HandlePack(http, id, installation));
+        app.MapGet("/api/mods/{id}/ui-kit/kit.css", (HttpContext http, string id, string? installation) => HandleCss(http, id, installation));
+        app.MapGet("/api/mods/{id}/ui-kit/icons/{sourceKey}/{*assetPath}", (HttpContext http, string id, string sourceKey, string? assetPath, string? installation) => HandleIcon(http, id, sourceKey, assetPath, installation));
+
+        app.MapGet("/api/mods/{id}/ui-kit/inst/{installation}/pack.json", (HttpContext http, string id, string installation) => HandlePack(http, id, installation));
+        app.MapGet("/api/mods/{id}/ui-kit/inst/{installation}/kit.css", (HttpContext http, string id, string installation) => HandleCss(http, id, installation));
+        app.MapGet("/api/mods/{id}/ui-kit/inst/{installation}/icons/{sourceKey}/{*assetPath}", (HttpContext http, string id, string installation, string sourceKey, string? assetPath) => HandleIcon(http, id, sourceKey, assetPath, installation));
     }
 
     private static string? SafePngFile(string root, string relative)
@@ -303,9 +340,9 @@ internal static class MenuDesignerApi
 
             var raw = File.ReadAllBytes(fullPath);
             var output = raw;
-            if (IconRecolor.Decode(raw) is { } decoded && decoded.Width > decoded.Height && decoded.Height >= 8)
+            if (TryReadPngSize(raw, out var width, out var height) && width > height && height >= 8)
             {
-                var target = Math.Clamp(decoded.Height, 16, 64);
+                var target = Math.Clamp(height, 16, 64);
                 if (IconRecolor.FitIcon(raw, target, out _, out _) is { } cropped)
                     output = cropped;
             }
@@ -318,6 +355,21 @@ internal static class MenuDesignerApi
         {
             return null;
         }
+    }
+
+    private static ReadOnlySpan<byte> PngSignature => [137, 80, 78, 71, 13, 10, 26, 10];
+    private static ReadOnlySpan<byte> IhdrTag => "IHDR"u8;
+
+    private static bool TryReadPngSize(byte[] png, out int width, out int height)
+    {
+        width = 0;
+        height = 0;
+        if (png.Length < 24 || !png.AsSpan(0, 8).SequenceEqual(PngSignature) || !png.AsSpan(12, 4).SequenceEqual(IhdrTag))
+            return false;
+
+        width = BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(16, 4));
+        height = BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(20, 4));
+        return width > 0 && height > 0;
     }
 
     private static KitContext BuildContext(ModCatalog catalog, BuildJobs jobs, ProjectContext project, CatalogEntry entry, string? manualInstallation)
@@ -591,19 +643,129 @@ internal static class MenuDesignerApi
             catch (Exception ex) when (IsUnavailable(ex)) { }
         }
 
-        // Embed TitilliumWeb from Factorio's core/graphics/fonts when available locally.
+        // Embed TitilliumWeb from Factorio's core/fonts (falling back to core/graphics/fonts) when available locally.
         if (kit.GameDataDir is not null)
         {
-            AppendFontFace(sb, "fui-default", 400, Path.Combine(kit.GameDataDir, "core", "graphics", "fonts", "TitilliumWeb-Regular.ttf"));
-            AppendFontFace(sb, "fui-default-bold", 700, Path.Combine(kit.GameDataDir, "core", "graphics", "fonts", "TitilliumWeb-SemiBold.ttf"));
+            AppendFontFace(sb, "fui-default", 400, kit.GameDataDir, "TitilliumWeb-Regular.ttf");
+            AppendFontFace(sb, "fui-default-bold", 700, kit.GameDataDir, "TitilliumWeb-SemiBold.ttf");
         }
 
         sb.AppendLine(SynthesizedBaseCss);
+
+        // Slice real 9-slice UI chrome directly from Factorio's core/graphics/gui-new.png when available locally.
+        if (kit.GameDataDir is not null)
+            AppendFactorioChromeCss(sb, kit.GameDataDir);
+
         return sb.ToString();
     }
 
-    private static void AppendFontFace(StringBuilder sb, string family, int weight, string fontPath)
+    private static void AppendFactorioChromeCss(StringBuilder sb, string gameDataDir)
     {
+        var sheetPath = Path.Combine(gameDataDir, "core", "graphics", "gui-new.png");
+        try
+        {
+            if (!File.Exists(sheetPath) || (File.GetAttributes(sheetPath) & FileAttributes.ReparsePoint) != 0) return;
+            var info = new FileInfo(sheetPath);
+            if (info.Length <= 0 || info.Length > 16 * 1024 * 1024) return;
+
+            if (ChromeCssCache.TryGetValue(sheetPath, out var cached) &&
+                cached.Ticks == info.LastWriteTimeUtc.Ticks && cached.Size == info.Length)
+            {
+                sb.AppendLine(cached.Css);
+                return;
+            }
+
+            var sheet = IconRecolor.DecodeSheet(File.ReadAllBytes(sheetPath));
+            if (sheet is null) return;
+
+            var css = new StringBuilder();
+            void NineSlice(string selector, int x, int y, int size, int slice, int borderPx, string extra = "", (int X, int Y)? center = null)
+            {
+                var png = IconRecolor.CropPng(sheet, x, y, size, size, center);
+                if (png is null) return;
+                var b64 = Convert.ToBase64String(png);
+                css.Append(selector)
+                   .Append(" { background: none; border: 0; border-image: url(\"data:image/png;base64,")
+                   .Append(b64)
+                   .Append("\") ")
+                   .Append(slice)
+                   .Append(" fill / ")
+                   .Append(borderPx)
+                   .Append("px stretch; ")
+                   .Append(extra)
+                   .AppendLine(" }");
+            }
+
+            // Core frames (gui-new.png 17x17 9-slices, scale 0.5 -> 4px screen border).
+            NineSlice(".frame, .bordered_frame", 0, 0, 17, 8, 4, "box-shadow: 0 8px 24px rgb(0 0 0 / 0.65);");
+            NineSlice(".inside_shallow_frame, .inside_shallow_frame_with_padding", 17, 0, 17, 8, 4, "box-shadow: none;", (76, 8));
+            NineSlice(".inside_deep_frame", 17, 0, 17, 8, 4, "box-shadow: none;", (42, 8));
+
+            // Standard grey buttons + dropdown trigger.
+            NineSlice(".button, .tool_button, .back_button, .frame_action_button, .close_button, .mini_button, .dropdown > .fui-dropdown-btn", 0, 17, 17, 8, 4, "box-shadow: none;");
+            NineSlice(".button:hover, .button.hovered, .tool_button:hover, .tool_button.hovered, .back_button:hover, .frame_action_button:hover, .close_button:hover, .mini_button:hover, .dropdown > .fui-dropdown-btn:hover", 34, 17, 17, 8, 4, "box-shadow: 0 0 6px rgb(225 177 106 / 0.55);");
+            NineSlice(".button:active, .tool_button:active, .back_button:active, .frame_action_button:active, .close_button:active, .mini_button:active", 51, 17, 17, 8, 4, "box-shadow: none;");
+
+            // Confirm (green) buttons.
+            NineSlice(".confirm_button", 68, 17, 17, 8, 4, "box-shadow: none;");
+            NineSlice(".confirm_button:hover, .confirm_button.hovered", 102, 17, 17, 8, 4, "box-shadow: 0 0 6px rgb(135 216 139 / 0.55);");
+            NineSlice(".confirm_button:active", 119, 17, 17, 8, 4, "box-shadow: none;");
+
+            // Red buttons.
+            NineSlice(".red_button, .red_back_button, .tool_button_red", 136, 17, 17, 8, 4, "box-shadow: none;");
+            NineSlice(".red_button:hover, .red_button.hovered, .red_back_button:hover, .red_back_button.hovered, .tool_button_red:hover", 170, 17, 17, 8, 4, "box-shadow: 0 0 6px rgb(254 90 90 / 0.55);");
+            NineSlice(".red_button:active, .red_back_button:active, .tool_button_red:active", 187, 17, 17, 8, 4, "box-shadow: none;");
+
+            // Tabs & textboxes.
+            NineSlice(".tab", 102, 0, 17, 8, 4, "box-shadow: none;");
+            NineSlice(".tab:hover", 153, 0, 17, 8, 4, "box-shadow: none;");
+            NineSlice(".tab.selected", 136, 0, 17, 8, 4, "box-shadow: none;");
+            NineSlice(".textbox, .short_number_textfield", 248, 0, 17, 8, 4, "box-shadow: none;");
+            NineSlice(".textbox:focus, .short_number_textfield:focus", 265, 0, 17, 8, 4, "box-shadow: none;");
+
+            // Slot buttons (80x80 with 4px border -> 2px screen border).
+            NineSlice(".slot_button, .slot_sized_button", 0, 736, 80, 4, 2, "box-shadow: none;");
+            NineSlice(".slot_button:hover, .slot_button.hovered, .slot_sized_button:hover", 80, 736, 80, 4, 2, "box-shadow: 0 0 5px rgb(255 174 0 / 0.5);");
+            NineSlice(".slot_button:active, .slot_sized_button:active", 160, 736, 80, 4, 2, "box-shadow: none;");
+            NineSlice(".yellow_slot_button", 0, 656, 80, 4, 2, "box-shadow: none;");
+            NineSlice(".yellow_slot_button:hover, .yellow_slot_button.hovered", 80, 656, 80, 4, 2, "box-shadow: 0 0 5px rgb(255 174 0 / 0.55);");
+            NineSlice(".yellow_slot_button:active", 160, 656, 80, 4, 2, "box-shadow: none;");
+            NineSlice(".red_slot_button", 240, 656, 80, 4, 2, "box-shadow: none;");
+            NineSlice(".red_slot_button:hover, .red_slot_button.hovered", 320, 656, 80, 4, 2, "box-shadow: 0 0 5px rgb(255 166 123 / 0.55);");
+            NineSlice(".red_slot_button:active", 400, 656, 80, 4, 2, "box-shadow: none;");
+            NineSlice(".green_slot_button", 504, 136, 80, 4, 2, "box-shadow: none;");
+            NineSlice(".green_slot_button:hover, .green_slot_button.hovered", 504, 216, 80, 4, 2, "box-shadow: 0 0 5px rgb(34 255 75 / 0.5);");
+            NineSlice(".green_slot_button:active", 504, 296, 80, 4, 2, "box-shadow: none;");
+
+            // Draggable header grip (stacked top 8x7, center 8x8, bottom 8x8 tiled horizontally).
+            if (IconRecolor.ComposeVerticalStrip(sheet, (192, 8, 8, 7), (200, 8, 8, 8), (208, 8, 8, 8)) is { } gripPng)
+            {
+                css.Append(".draggable_space, .draggable_space_header { background: none; border: 0; border-radius: 0; opacity: 1; border-image: url(\"data:image/png;base64,")
+                   .Append(Convert.ToBase64String(gripPng))
+                   .AppendLine("\") 7 0 8 0 fill / 3.5px 0 4px 0 repeat stretch; }");
+            }
+
+            // Subheader frame (center 1x1 + bottom bevel 1x8).
+            if (IconRecolor.ComposeVerticalStrip(sheet, (256, 25, 1, 1), (256, 26, 1, 8)) is { } subheaderPng)
+            {
+                css.Append(".subheader_frame { background: none; border: 0; box-shadow: none; border-image: url(\"data:image/png;base64,")
+                   .Append(Convert.ToBase64String(subheaderPng))
+                   .AppendLine("\") 0 0 8 0 fill / 0 0 4px 0 stretch; }");
+            }
+
+            var result = css.ToString();
+            ChromeCssCache[sheetPath] = (info.LastWriteTimeUtc.Ticks, info.Length, result);
+            sb.AppendLine(result);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    private static void AppendFontFace(StringBuilder sb, string family, int weight, string gameDataDir, string fileName)
+    {
+        var fontPath = Path.Combine(gameDataDir, "core", "fonts", fileName);
+        if (!File.Exists(fontPath))
+            fontPath = Path.Combine(gameDataDir, "core", "graphics", "fonts", fileName);
+
         try
         {
             if (!File.Exists(fontPath) || (File.GetAttributes(fontPath) & FileAttributes.ReparsePoint) != 0) return;

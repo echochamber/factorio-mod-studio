@@ -184,10 +184,16 @@ internal static class FactorioSettingsApi
     {
         for (var current = full; current is not null; current = Path.GetDirectoryName(current))
         {
+            if (IsMacOsSystemRootLink(current)) continue;
             if ((new DirectoryInfo(current).Attributes & FileAttributes.ReparsePoint) != 0) return true;
         }
         return false;
     }
+
+    // macOS ships immutable top-level compatibility symlinks (/var -> private/var, /tmp -> private/tmp,
+    // /etc -> private/etc); allow traversing through them while still rejecting any symlink underneath.
+    private static bool IsMacOsSystemRootLink(string path) =>
+        OperatingSystem.IsMacOS() && path is "/var" or "/tmp" or "/etc";
 
     private static List<object> Roots()
     {

@@ -31,6 +31,63 @@ public static class IconRecolor
 
     // ------------------------------------------------------------------ PNG reading
 
+    /// <summary>Decoded RGBA sprite sheet for slicing UI chrome or icons.</summary>
+    public sealed record DecodedSheet(int Width, int Height, byte[] Rgba);
+
+    public static DecodedSheet? DecodeSheet(byte[] png) =>
+        Decode(png) is { } img ? new DecodedSheet(img.Width, img.Height, img.Rgba) : null;
+
+    /// <summary>Crops a rectangle from a decoded RGBA sheet into a PNG, optionally overriding the center pixel (for Factorio 9-slices).</summary>
+    public static byte[]? CropPng(DecodedSheet sheet, int x, int y, int width, int height, (int X, int Y)? centerOverride = null)
+    {
+        if (x < 0 || y < 0 || width <= 0 || height <= 0 || x + width > sheet.Width || y + height > sheet.Height)
+            return null;
+
+        var rgba = new byte[width * height * 4];
+        for (var row = 0; row < height; row++)
+        {
+            var srcOff = ((y + row) * sheet.Width + x) * 4;
+            Buffer.BlockCopy(sheet.Rgba, srcOff, rgba, row * width * 4, width * 4);
+        }
+
+        if (centerOverride is { } c && c.X >= 0 && c.Y >= 0 && c.X < sheet.Width && c.Y < sheet.Height)
+        {
+            var srcOff = (c.Y * sheet.Width + c.X) * 4;
+            var dstOff = ((height / 2) * width + (width / 2)) * 4;
+            Buffer.BlockCopy(sheet.Rgba, srcOff, rgba, dstOff, 4);
+        }
+
+        return PngEncoder.Encode(width, height, rgba);
+    }
+
+    /// <summary>Stacks multiple same-width rectangles from <paramref name="sheet"/> vertically into a single PNG.</summary>
+    public static byte[]? ComposeVerticalStrip(DecodedSheet sheet, params (int X, int Y, int Width, int Height)[] bands)
+    {
+        if (bands.Length == 0) return null;
+        var width = bands[0].Width;
+        var totalHeight = 0;
+        foreach (var b in bands)
+        {
+            if (b.Width != width || b.Width <= 0 || b.Height <= 0 ||
+                b.X < 0 || b.Y < 0 || b.X + b.Width > sheet.Width || b.Y + b.Height > sheet.Height)
+                return null;
+            totalHeight += b.Height;
+        }
+
+        var rgba = new byte[width * totalHeight * 4];
+        var dstY = 0;
+        foreach (var b in bands)
+        {
+            for (var row = 0; row < b.Height; row++)
+            {
+                var srcOff = ((b.Y + row) * sheet.Width + b.X) * 4;
+                Buffer.BlockCopy(sheet.Rgba, srcOff, rgba, (dstY + row) * width * 4, width * 4);
+            }
+            dstY += b.Height;
+        }
+        return PngEncoder.Encode(width, totalHeight, rgba);
+    }
+
     internal sealed record Image(int Width, int Height, byte[] Rgba);
 
     internal static Image? Decode(byte[] png) => Decode(png, out _);

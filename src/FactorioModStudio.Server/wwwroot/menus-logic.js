@@ -182,6 +182,21 @@ export function buildMinimalMenuLua(stem = 'main-menu') {
 `;
 }
 
+export function buildMinimalPreviewLua(stem = 'main-menu') {
+  const safeId = String(stem || 'main_menu').replace(/[^a-zA-Z0-9_]+/g, '_').replace(/^_+|_+$/g, '') || 'main_menu';
+  return `-- Interactive preview script for ${stem}.fui.lua
+-- Runs in the embedded Lua 5.4 sandbox when you click Run in Test Lua.
+
+on("on_gui_click", function(event)
+  local el = event.element
+  if not el or not el.valid then return end
+  if el.name == "${safeId}_confirm" then
+    log("Confirmed ${safeId}")
+  end
+end)
+`;
+}
+
 export const TRADE_OFFER_EXAMPLE_LUA = `return {
   styles = {
     {

@@ -58,6 +58,10 @@ public static class FactorioLocator
     /// <summary>Folders where Factorio is commonly installed (existing or not).</summary>
     public static IEnumerable<string> WellKnownLocations()
     {
+        var seen = new HashSet<string>(OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        var steamRoots = new List<string>();
+
         if (OperatingSystem.IsWindows())
         {
             foreach (var root in new[]
@@ -67,8 +71,12 @@ public static class FactorioLocator
                      })
             {
                 if (string.IsNullOrEmpty(root)) continue;
-                yield return Path.Combine(root, "Steam", "steamapps", "common", "Factorio");
-                yield return Path.Combine(root, "Factorio");
+                var steam = Path.Combine(root, "Steam");
+                steamRoots.Add(steam);
+                if (seen.Add(Path.Combine(steam, "steamapps", "common", "Factorio")))
+                    yield return Path.Combine(steam, "steamapps", "common", "Factorio");
+                if (seen.Add(Path.Combine(root, "Factorio")))
+                    yield return Path.Combine(root, "Factorio");
             }
         }
         else
@@ -76,14 +84,59 @@ public static class FactorioLocator
             var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             if (!string.IsNullOrEmpty(home))
             {
-                yield return Path.Combine(home, ".factorio");
-                yield return Path.Combine(home, ".steam", "steam", "steamapps", "common", "Factorio");
-                yield return Path.Combine(home, ".local", "share", "Steam", "steamapps", "common", "Factorio");
-                yield return Path.Combine(home, "Library", "Application Support", "Steam", "steamapps", "common", "Factorio");
+                foreach (var candidate in new[]
+                         {
+                             Path.Combine(home, ".factorio"),
+                             Path.Combine(home, ".steam", "steam", "steamapps", "common", "Factorio"),
+                             Path.Combine(home, ".local", "share", "Steam", "steamapps", "common", "Factorio"),
+                             Path.Combine(home, "Library", "Application Support", "Steam", "steamapps", "common", "Factorio"),
+                             Path.Combine(home, "Applications", "factorio.app", "Contents", "MacOS", "factorio")
+                         })
+                {
+                    if (seen.Add(candidate)) yield return candidate;
+                }
+                steamRoots.Add(Path.Combine(home, "Library", "Application Support", "Steam"));
+                steamRoots.Add(Path.Combine(home, ".steam", "steam"));
+                steamRoots.Add(Path.Combine(home, ".local", "share", "Steam"));
             }
 
-            yield return "/opt/factorio";
-            yield return "/Applications/factorio.app/Contents/MacOS/factorio";
+            foreach (var candidate in new[] { "/opt/factorio", "/Applications/factorio.app/Contents/MacOS/factorio" })
+                if (seen.Add(candidate)) yield return candidate;
+        }
+
+        foreach (var library in SteamLibraryFolders(steamRoots))
+        {
+            var candidate = Path.Combine(library, "steamapps", "common", "Factorio");
+            if (seen.Add(candidate)) yield return candidate;
+        }
+    }
+
+    /// <summary>Extracts secondary Steam library root paths from <c>steamapps/libraryfolders.vdf</c>.</summary>
+    internal static IEnumerable<string> SteamLibraryFolders(IEnumerable<string> steamRoots)
+    {
+        foreach (var root in steamRoots)
+        {
+            var vdf = Path.Combine(root, "steamapps", "libraryfolders.vdf");
+            if (!File.Exists(vdf)) continue;
+            string[] lines;
+            try
+            {
+                if (new FileInfo(vdf).Length > 256 * 1024) continue;
+                lines = File.ReadAllLines(vdf);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; }
+
+            foreach (var line in lines)
+            {
+                var idx = line.IndexOf("\"path\"", StringComparison.OrdinalIgnoreCase);
+                if (idx < 0) continue;
+                var firstQuote = line.IndexOf('"', idx + 6);
+                if (firstQuote < 0) continue;
+                var secondQuote = line.IndexOf('"', firstQuote + 1);
+                if (secondQuote <= firstQuote + 1) continue;
+                var raw = line[(firstQuote + 1)..secondQuote].Replace("\\\\", "\\");
+                if (Path.IsPathFullyQualified(raw)) yield return raw;
+            }
         }
     }
 }

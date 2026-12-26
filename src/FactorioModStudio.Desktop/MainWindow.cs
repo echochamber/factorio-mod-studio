@@ -1,8 +1,11 @@
 using System.Diagnostics;
+using System.Net.Http;
 using System.Runtime.InteropServices;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Platform;
+using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using FactorioModStudio.Core;
 using FactorioModStudio.Server;
@@ -16,11 +19,15 @@ namespace FactorioModStudio.Desktop;
 public sealed class MainWindow : Window
 {
     private readonly TextBlock _status = new() { Text = "Starting Factorio Mod Studio...", HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+    private readonly string[] _args;
     private RunningUi? _ui;
+    private NativeWebView? _webView;
+    private IDisposable? _macBridge;
     private readonly List<PosixSignalRegistration> _signals = new();
 
-    public MainWindow()
+    public MainWindow(string[]? args = null)
     {
+        _args = args ?? [];
         Title = "Factorio Mod Studio";
         Width = 1400;
         Height = 900;
@@ -28,6 +35,7 @@ public sealed class MainWindow : Window
         MinHeight = 500;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Content = _status;
+        if (OperatingSystem.IsMacOS()) ConfigureMacOsMenu();
 
         // The window and taskbar icon: without one, Linux desktops show a generic placeholder.
         try { Icon = new WindowIcon(AssetLoader.Open(new Uri("avares://FactorioModStudio/Assets/icon.png"))); }
@@ -109,11 +117,14 @@ public sealed class MainWindow : Window
         try
         {
             // Like `fmstudio ui` started by a double click: the folder the program runs in is the project, its mods folder
-            // the workspace.
+            // the workspace; optional --mods, --workspace and --factorio CLI flags override those defaults.
+            var (modsDirs, workspaceArg, factorioArg) = ParseLaunchArgs(_args);
             var context = ProjectContext.Load(Directory.GetCurrentDirectory());
-            Directory.CreateDirectory(context.WorkspaceDirectory);
-            var options = new UiOptions(Port: 0, FactorioExecutable: NewestFactorio(context), WorkspaceDirectory: context.WorkspaceDirectory,
-                Restart: Restart) { Desktop = true };
+            var workspace = string.IsNullOrWhiteSpace(workspaceArg) ? context.WorkspaceDirectory : Path.GetFullPath(workspaceArg);
+            Directory.CreateDirectory(workspace);
+            var factorio = string.IsNullOrWhiteSpace(factorioArg) ? NewestFactorio(context) : FactorioLocator.ResolveExecutable(factorioArg) ?? factorioArg;
+            var options = new UiOptions(Port: 0, FactorioExecutable: factorio, ExtraModFolders: modsDirs.Count > 0 ? modsDirs : null,
+                WorkspaceDirectory: workspace, Restart: Restart) { Desktop = true };
             _ui = await Task.Run(() => UiServer.StartAsync(context, options));
             // Without WebKitGTK the web view does not fail: it shows a bare "NativeWebView is not supported on this
             // platform/configuration." So look for the library first and say what to install.
@@ -130,6 +141,44 @@ public sealed class MainWindow : Window
                 if (e is WindowsWebView2EnvironmentRequestedEventArgs windows)
                     windows.UserDataFolder = Path.Combine(FactorioInstallations.DataDirectory(), "webview");
             };
+            view.AdapterCreated += (_, e) =>
+            {
+                if (OperatingSystem.IsMacOS() && e.TryGetPlatformHandle() is IAppleWKWebViewPlatformHandle apple)
+                {
+                    _macBridge?.Dispose();
+                    _macBridge = MacOsWebViewBridge.Attach(apple.WKWebView);
+                }
+            };
+            view.AdapterDestroyed += (_, _) =>
+            {
+                _macBridge?.Dispose();
+                _macBridge = null;
+            };
+            view.NewWindowRequested += (_, e) =>
+            {
+                if (e.Request is { Scheme: "http" or "https" } uri)
+                {
+                    e.Handled = true;
+                    OpenInBrowser(uri.AbsoluteUri);
+                }
+            };
+            view.NavigationStarted += (_, e) =>
+            {
+                if (e.Request is not { Scheme: "http" or "https" } uri || _ui is null) return;
+                var studioUri = new Uri(_ui.Url);
+                var sameOrigin = uri.Host == studioUri.Host && uri.Port == studioUri.Port;
+                if (!sameOrigin)
+                {
+                    e.Cancel = true;
+                    OpenInBrowser(uri.AbsoluteUri);
+                }
+                else if (OperatingSystem.IsMacOS() && uri.AbsolutePath.StartsWith("/api/downloads/", StringComparison.Ordinal))
+                {
+                    e.Cancel = true;
+                    _ = SaveDownloadAsync(uri);
+                }
+            };
+            _webView = view;
             view.Source = new Uri(_ui.Url);
             Content = view;
         }
@@ -154,11 +203,77 @@ public sealed class MainWindow : Window
         Dispatcher.UIThread.Post(Close);
     }
 
+    private static (List<string> ModsDirs, string? Workspace, string? Factorio) ParseLaunchArgs(string[] args)
+    {
+        var mods = new List<string>();
+        string? workspace = null;
+        string? factorio = null;
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (args[i] == "--mods" && i + 1 < args.Length) mods.Add(Path.GetFullPath(args[++i]));
+            else if (args[i] == "--workspace" && i + 1 < args.Length) workspace = args[++i];
+            else if (args[i] == "--factorio" && i + 1 < args.Length) factorio = args[++i];
+        }
+        return (mods, workspace, factorio);
+    }
+
     /// <summary>Any installation will do for browsing the game data: the newest one, as for `fmstudio ui`.</summary>
     private static string? NewestFactorio(ProjectContext context)
     {
         try { return FactorioInstallations.Pick(FactorioInstallations.Candidates(context, new FactorioSettings(context.StateDirectory).Read()), null).Chosen?.Path; }
         catch (FmsException) { return null; }
+    }
+
+    private void ConfigureMacOsMenu()
+    {
+        var edit = new NativeMenu();
+        edit.Items.Add(MenuItem("Undo", new KeyGesture(Key.Z, KeyModifiers.Meta), c => c.Undo()));
+        edit.Items.Add(MenuItem("Redo", new KeyGesture(Key.Z, KeyModifiers.Meta | KeyModifiers.Shift), c => c.Redo()));
+        edit.Items.Add(new NativeMenuItemSeparator());
+        edit.Items.Add(MenuItem("Cut", new KeyGesture(Key.X, KeyModifiers.Meta), c => c.Cut()));
+        edit.Items.Add(MenuItem("Copy", new KeyGesture(Key.C, KeyModifiers.Meta), c => c.Copy()));
+        edit.Items.Add(MenuItem("Paste", new KeyGesture(Key.V, KeyModifiers.Meta), c => c.Paste()));
+        edit.Items.Add(MenuItem("Select All", new KeyGesture(Key.A, KeyModifiers.Meta), c => c.SelectAll()));
+
+        var bar = new NativeMenu();
+        bar.Items.Add(new NativeMenuItem("Edit") { Menu = edit });
+        NativeMenu.SetMenu(this, bar);
+    }
+
+    private NativeMenuItem MenuItem(string header, KeyGesture gesture, Action<NativeWebViewCommandManager> run)
+    {
+        var item = new NativeMenuItem(header) { Gesture = gesture };
+        item.Click += (_, _) =>
+        {
+            if (_webView?.TryGetCommandManager() is { } manager) run(manager);
+        };
+        return item;
+    }
+
+    private async Task SaveDownloadAsync(Uri downloadUri)
+    {
+        try
+        {
+            var suggestedName = Uri.UnescapeDataString(Path.GetFileName(downloadUri.AbsolutePath));
+            var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                Title = "Save archive",
+                SuggestedFileName = string.IsNullOrWhiteSpace(suggestedName) ? "mod.zip" : suggestedName,
+                DefaultExtension = "zip"
+            });
+            if (file is null) return;
+
+            using var http = new HttpClient();
+            using var response = await http.GetAsync(downloadUri, HttpCompletionOption.ResponseHeadersRead);
+            response.EnsureSuccessStatusCode();
+            await using var source = await response.Content.ReadAsStreamAsync();
+            await using var dest = await file.OpenWriteAsync();
+            await source.CopyToAsync(dest);
+        }
+        catch (Exception ex) when (ex is IOException or HttpRequestException or UnauthorizedAccessException)
+        {
+            // Ignore cancelled or failed download save.
+        }
     }
 
     /// <summary>
@@ -167,6 +282,8 @@ public sealed class MainWindow : Window
     /// </summary>
     private void OnClosing(object? sender, WindowClosingEventArgs e)
     {
+        _macBridge?.Dispose();
+        _macBridge = null;
         var ui = _ui;
         if (ui is null) return;
         e.Cancel = true;

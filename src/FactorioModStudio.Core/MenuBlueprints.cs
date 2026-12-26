@@ -46,8 +46,8 @@ public static class MenuBlueprints
 
     public static string? FormatOf(string? relativePath)
     {
-        if (string.IsNullOrEmpty(relativePath)) return null;
-        if (relativePath.EndsWith(".fui.lua", StringComparison.OrdinalIgnoreCase)) return "lua";
+        if (!IsBlueprintPath(relativePath)) return null;
+        if (relativePath!.EndsWith(".fui.lua", StringComparison.OrdinalIgnoreCase)) return "lua";
         if (relativePath.EndsWith(".fui.html", StringComparison.OrdinalIgnoreCase)) return "html";
         if (relativePath.EndsWith(".fui.yaml", StringComparison.OrdinalIgnoreCase) ||
             relativePath.EndsWith(".fui.yml", StringComparison.OrdinalIgnoreCase))

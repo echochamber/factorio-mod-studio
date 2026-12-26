@@ -142,6 +142,10 @@ public class MenuDesignerTests
               { type = "item", name = "electronic-circuit", icon = "__base__/graphics/icons/electronic-circuit.png", icon_size = 64 }
             })
             """);
+        game.Write("data/core/fonts/TitilliumWeb-Regular.ttf", "fake-ttf-bytes");
+        var guiSheetPath = game.Combine("data", "core", "graphics", "gui-new.png");
+        Directory.CreateDirectory(Path.GetDirectoryName(guiSheetPath)!);
+        File.WriteAllBytes(guiSheetPath, PngEncoder.Encode(256, 64, new byte[256 * 64 * 4]));
 
         // Write a 128x64 RGBA mipmap sheet so MenuDesignerApi crops it to a square 64x64 mip-0 PNG.
         var mipPixels = new byte[128 * 64 * 4];
@@ -174,6 +178,7 @@ public class MenuDesignerTests
         using var iconRes = await http.GetAsync("/api/mods/project/ui-kit/" + relFile);
         iconRes.EnsureSuccessStatusCode();
         Assert.Equal("image/png", iconRes.Content.Headers.ContentType?.MediaType);
+        Assert.Contains("max-age=300", iconRes.Headers.CacheControl?.ToString() ?? "");
         var cropped = IconRecolor.Decode(await iconRes.Content.ReadAsByteArrayAsync());
         Assert.NotNull(cropped);
         Assert.Equal(64, cropped!.Width);
@@ -181,7 +186,18 @@ public class MenuDesignerTests
 
         using var cssRes = await http.GetAsync("/api/mods/project/ui-kit/kit.css");
         cssRes.EnsureSuccessStatusCode();
-        Assert.Contains(".confirm_button", await cssRes.Content.ReadAsStringAsync());
+        var css = await cssRes.Content.ReadAsStringAsync();
+        Assert.Contains(".confirm_button", css);
+        Assert.Contains("@font-face { font-family: \"fui-default\";", css);
+        Assert.Contains("border-image: url(\"data:image/png;base64,", css);
+
+        using var instStatusRes = await http.GetAsync("/api/mods/project/ui-kit/status?installation=custom-1");
+        instStatusRes.EnsureSuccessStatusCode();
+        var instStatus = JsonDocument.Parse(await instStatusRes.Content.ReadAsStringAsync()).RootElement;
+        var instBase = instStatus.GetProperty("baseUri").GetString();
+        Assert.Equal("/api/mods/project/ui-kit/inst/custom-1", instBase);
+        using var instPackRes = await http.GetAsync(instBase + "/pack.json");
+        instPackRes.EnsureSuccessStatusCode();
 
         using var traversal = await http.GetAsync("/api/mods/project/ui-kit/icons/game-base/../../secret.png");
         Assert.True(traversal.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.NotFound);
